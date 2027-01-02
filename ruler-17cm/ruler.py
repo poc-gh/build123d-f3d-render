@@ -1,18 +1,17 @@
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
 from build123d import (
     Align,
     Axis,
-    Box,
+    BuildPart,
+    BuildSketch,
     Compound,
-    Keep,
+    Locations,
+    Mode,
     Part,
     Plane,
-    Pos,
-    Rot,
-    Shape,
+    Rectangle,
     Text,
     export_step,
     export_stl,
@@ -21,7 +20,7 @@ from build123d import (
 )
 from bd_materials import plastics
 
-DEFAULT_FONT_PATH = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+DEFAULT_FONT_PATH = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 CUT_OVERSHOOT = 0.5
 
 
@@ -43,18 +42,18 @@ class RulerConfig:
     name_font_size: float = 9.0
     name_y: float = 5.0
     text_rotation: float = 180.0
-    stencil_bridge_width: float = 0.8
-    stencil_bridge_embed: float = 0.8
 
     @property
     def length(self) -> float:
         return self.scale_length + 2 * self.end_margin
 
+    @property
+    def cutout_start_z(self) -> float:
+        return self.thickness - self.engraving_depth
+
     def validate(self) -> None:
         if self.scale_length != 170.0:
             raise ValueError("Scale length must be exactly 170 mm.")
-        if self.end_margin < 0:
-            raise ValueError("End margin cannot be negative.")
         if self.width <= 0 or self.thickness <= 0:
             raise ValueError("Width and thickness must be positive.")
         if not 0 < self.engraving_depth < self.thickness:
@@ -67,6 +66,10 @@ class RulerConfig:
             raise ValueError(f"Font file not found: {self.font_path}")
         if self.tick_width <= 0:
             raise ValueError("Tick width must be positive.")
+        if self.label_font_size <= 0 or self.name_font_size <= 0:
+            raise ValueError("Font sizes must be positive.")
+        if self.end_margin < self.label_font_size:
+            raise ValueError("End margin must be at least the label font size.")
         if not (
             0
             < self.millimeter_tick_length
@@ -76,58 +79,12 @@ class RulerConfig:
             raise ValueError("Tick lengths must be positive and increasing.")
         if self.centimeter_tick_length + self.label_font_size * 1.5 >= self.width / 2:
             raise ValueError("Scale is too large for the selected ruler width.")
-        if self.stencil_bridge_width <= 0 or self.stencil_bridge_embed <= 0:
-            raise ValueError("Stencil bridge width and embed must be positive.")
 
 
-def base_body(config: RulerConfig) -> Shape:
-    body = Box(
-        config.length,
-        config.width,
-        config.thickness,
-        align=(Align.CENTER, Align.CENTER, Align.MIN),
-    )
-    if config.corner_radius > 0:
-        body = fillet(body.edges().filter_by(Axis.Z), config.corner_radius)
-    return body
-
-
-def text_cutter(
-    text: str,
-    font_size: float,
-    height: float,
-    z: float,
-    config: RulerConfig,
-) -> Shape:
-    sketch = Text(
-        text,
-        font_size=font_size,
-        font_path=str(config.font_path),
-        align=(Align.CENTER, Align.CENTER),
-    )
-    return Pos(0, 0, z) * extrude(sketch, amount=height)
-
-
-def rotate_around_z_center(shape: Shape, angle: float) -> Shape:
-    if angle % 360 == 0:
-        return shape
-    bounds = shape.bounding_box()
-    center_x = (bounds.min.X + bounds.max.X) / 2
-    center_y = (bounds.min.Y + bounds.max.Y) / 2
-    return (
-        Pos(center_x, center_y, 0)
-        * Rot(0, 0, angle)
-        * Pos(-center_x, -center_y, 0)
-        * shape
-    )
-
-
-def tick_cutters(config: RulerConfig) -> list[Shape]:
-    cutters = []
+def tick_placements(config: RulerConfig) -> list[tuple[float, float, float, float]]:
+    placements = []
     scale_start_x = -config.scale_length / 2
     scale_edge_y = -config.width / 2
-    cutter_z = config.thickness - config.engraving_depth
-    cutter_height = config.engraving_depth + CUT_OVERSHOOT
 
     for millimeter in range(int(config.scale_length) + 1):
         if millimeter % 10 == 0:
@@ -139,162 +96,129 @@ def tick_cutters(config: RulerConfig) -> list[Shape]:
 
         x = scale_start_x + millimeter
         y = scale_edge_y + (tick_length - CUT_OVERSHOOT) / 2
-        cutter = Pos(x, y, cutter_z) * Box(
-            config.tick_width,
-            tick_length + CUT_OVERSHOOT,
-            cutter_height,
-            align=(Align.CENTER, Align.CENTER, Align.MIN),
-        )
-        cutters.append(cutter)
+        placements.append((x, y, config.tick_width, tick_length + CUT_OVERSHOOT))
 
-    return cutters
+    return placements
 
 
 def label_number(config: RulerConfig, scale_position: int) -> int:
     return int(config.scale_length / 10) - scale_position
 
 
-def label_cutters(config: RulerConfig) -> list[Shape]:
-    cutters = []
+def label_placements(config: RulerConfig) -> list[tuple[float, float, str]]:
     scale_start_x = -config.scale_length / 2
     label_y = (
         -config.width / 2
         + config.centimeter_tick_length
         + config.label_font_size * 0.75
     )
-    cutter_z = config.thickness - config.engraving_depth
-    cutter_height = config.engraving_depth + CUT_OVERSHOOT
     last_centimeter = int(config.scale_length / 10)
-    body_start_x = -config.length / 2
-    body_end_x = config.length / 2
-    edge_margin = 0.8
-
-    for centimeter in range(last_centimeter + 1):
-        x = scale_start_x + centimeter * 10
-        label = text_cutter(
+    return [
+        (
+            scale_start_x + centimeter * 10,
+            label_y,
             str(label_number(config, centimeter)),
-            config.label_font_size,
-            cutter_height,
-            cutter_z,
-            config,
         )
-        label = Pos(x, label_y, 0) * label
-        label = rotate_around_z_center(label, config.text_rotation)
-        bounds = label.bounding_box()
-
-        if bounds.min.X < body_start_x + edge_margin:
-            label = Pos(body_start_x + edge_margin - bounds.min.X, 0, 0) * label
-        elif bounds.max.X > body_end_x - edge_margin:
-            label = Pos(body_end_x - edge_margin - bounds.max.X, 0, 0) * label
-
-        cutters.append(label)
-
-    return cutters
+        for centimeter in range(last_centimeter + 1)
+    ]
 
 
-def name_cutter(config: RulerConfig) -> Shape:
-    cutter = text_cutter(
-        config.name_text,
-        config.name_font_size,
-        config.thickness + 2 * CUT_OVERSHOOT,
-        -CUT_OVERSHOOT,
-        config,
+def add_text(
+    text: str,
+    font_size: float,
+    config: RulerConfig,
+    rotation: float,
+) -> None:
+    Text(
+        text,
+        font_size=font_size,
+        font_path=str(config.font_path),
+        align=(Align.CENTER, Align.CENTER),
+        rotation=rotation,
     )
-    cutter = Pos(0, config.name_y, 0) * cutter
-    cutter = rotate_around_z_center(cutter, config.text_rotation)
-    bounds = cutter.bounding_box()
+
+
+def validate_name_fit(config: RulerConfig) -> None:
+    with BuildSketch() as sketch:
+        add_text(
+            config.name_text,
+            config.name_font_size,
+            config,
+            config.text_rotation,
+        )
+    bounds = sketch.sketch.bounding_box()
     margin = 2.0
+    name_min_y = bounds.min.Y + config.name_y
+    name_max_y = bounds.max.Y + config.name_y
+    scale_top_y = (
+        -config.width / 2 + config.centimeter_tick_length + config.label_font_size
+    )
 
     if (
         bounds.min.X < -config.length / 2 + margin
         or bounds.max.X > config.length / 2 - margin
     ):
         raise ValueError("Name is too wide for the ruler.")
-    if (
-        bounds.min.Y
-        <= -config.width / 2 + config.centimeter_tick_length + config.label_font_size
-    ):
+    if name_min_y <= scale_top_y:
         raise ValueError("Name overlaps the scale.")
-    if bounds.max.Y >= config.width / 2 - margin:
+    if name_max_y >= config.width / 2 - margin:
         raise ValueError("Name is too tall for the ruler width.")
 
-    return cutter
+
+def build_lower_part(config: RulerConfig) -> Part:
+    with BuildPart() as lower:
+        with BuildSketch(Plane.XY):
+            Rectangle(config.length, config.width)
+        extrude(amount=config.cutout_start_z)
+        if config.corner_radius > 0:
+            fillet(lower.edges().filter_by(Axis.Z), radius=config.corner_radius)
+    return lower.part
 
 
-def connect_text_islands(ruler: Shape, config: RulerConfig) -> Shape:
-    solids = sorted(ruler.solids(), key=lambda solid: solid.volume, reverse=True)
-    if len(solids) == 1:
-        return ruler
+def build_upper_part(config: RulerConfig) -> Part:
+    with BuildPart() as upper:
+        with BuildSketch(Plane.XY.offset(config.cutout_start_z)):
+            Rectangle(config.length, config.width)
+        extrude(amount=config.engraving_depth)
+        if config.corner_radius > 0:
+            fillet(upper.edges().filter_by(Axis.Z), radius=config.corner_radius)
 
-    main = solids[0]
-    bridges = []
-    for island in solids[1:]:
-        distance, on_main, on_island = main.distance_to_with_closest_points(island)
-        delta_x = on_main.X - on_island.X
-        delta_y = on_main.Y - on_island.Y
-        angle = math.degrees(math.atan2(delta_y, delta_x))
-        midpoint_x = (on_main.X + on_island.X) / 2
-        midpoint_y = (on_main.Y + on_island.Y) / 2
-        bridge_length = distance + 2 * config.stencil_bridge_embed
-        bridge = (
-            Pos(midpoint_x, midpoint_y, 0)
-            * Rot(0, 0, angle)
-            * Box(
-                bridge_length,
-                config.stencil_bridge_width,
-                config.thickness,
-                align=(Align.CENTER, Align.CENTER, Align.MIN),
-            )
-        )
-        bridges.append(bridge)
-
-    return ruler.fuse(*bridges).clean()
-
-
-def build_ruler_solid(config: RulerConfig = RulerConfig()) -> Shape:
-    config.validate()
-    body = base_body(config)
-    cutters = [
-        *tick_cutters(config),
-        *label_cutters(config),
-        name_cutter(config),
-    ]
-    ruler = body.cut(*cutters).clean()
-    ruler = connect_text_islands(ruler, config)
-
-    if not ruler.is_valid:
-        raise RuntimeError("Generated ruler is geometrically invalid.")
-    if len(ruler.solids()) != 1:
-        raise RuntimeError("Ruler must contain exactly one connected solid.")
-
-    bounds = ruler.bounding_box()
-    expected_size = (config.length, config.width, config.thickness)
-    actual_size = (bounds.size.X, bounds.size.Y, bounds.size.Z)
-    if any(
-        abs(actual - expected) > 1e-6
-        for actual, expected in zip(actual_size, expected_size)
-    ):
-        raise RuntimeError("Text bridges changed the outer dimensions.")
-
-    return ruler
+        with BuildSketch(Plane.XY.offset(config.thickness)):
+            for x, y, width, height in tick_placements(config):
+                with Locations((x, y)):
+                    Rectangle(width, height)
+            for x, y, text in label_placements(config):
+                with Locations((x, y)):
+                    add_text(
+                        text,
+                        config.label_font_size,
+                        config,
+                        config.text_rotation,
+                    )
+            with Locations((0, config.name_y)):
+                add_text(
+                    config.name_text,
+                    config.name_font_size,
+                    config,
+                    config.text_rotation,
+                )
+        extrude(amount=-config.engraving_depth, mode=Mode.SUBTRACT)
+    return upper.part
 
 
 def build_ruler(config: RulerConfig = RulerConfig()) -> Compound:
-    solid = build_ruler_solid(config).solids()[0]
-    split_z = config.thickness / 2
-    pieces = solid.split(Plane.XY.offset(split_z), keep=Keep.ALL)
-    if len(pieces) != 2 or any(len(piece.solids()) != 1 for piece in pieces):
-        raise RuntimeError("Ruler split must produce exactly two connected parts.")
+    config.validate()
+    validate_name_fit(config)
+    lower_part = build_lower_part(config)
+    upper_part = build_upper_part(config)
 
-    pieces = sorted(pieces, key=lambda piece: piece.bounding_box().min.Z)
-    lower_part = Part(
-        pieces[0].wrapped,
-        material=plastics.petg(color="black"),
-    )
-    upper_part = Part(
-        pieces[1].wrapped,
-        material=plastics.petg(color="white"),
-    )
+    if not lower_part.is_valid or not upper_part.is_valid:
+        raise RuntimeError("Generated ruler parts are geometrically invalid.")
+    if len(lower_part.solids()) != 1 or not upper_part.solids():
+        raise RuntimeError("Ruler requires one lower solid and a nonempty upper part.")
+
+    lower_part.material = plastics.petg(color="black")
+    upper_part.material = plastics.petg(color="white")
     compound = Compound(children=[lower_part, upper_part])
     if not compound.is_valid:
         raise RuntimeError("Generated two-part compound is geometrically invalid.")

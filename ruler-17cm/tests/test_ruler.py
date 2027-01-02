@@ -1,10 +1,22 @@
 import importlib.util
+import math
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from build123d import Compound, GeomType, Part, Pos, Rot
+from build123d import (
+    BuildSketch,
+    Color,
+    Compound,
+    GeomType,
+    Part,
+    Pos,
+    Rot,
+    export_step,
+    import_step,
+)
 from bd_materials import plastics
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "ruler.py"
@@ -14,8 +26,8 @@ sys.modules[SPEC.name] = ruler
 SPEC.loader.exec_module(ruler)
 
 
-def shape_volume(shape) -> float:
-    return sum(solid.volume for solid in shape.solids())
+def shape_area(shape) -> float:
+    return sum(face.area for face in shape.faces())
 
 
 class RulerTests(unittest.TestCase):
@@ -23,10 +35,36 @@ class RulerTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.config = ruler.RulerConfig()
         cls.ruler = ruler.to_export
+        cls.lower, cls.upper = sorted(
+            cls.ruler.children,
+            key=lambda part: part.bounding_box().min.Z,
+        )
 
     def assert_same_geometry(self, first, second) -> None:
-        difference = shape_volume(first.cut(second)) + shape_volume(second.cut(first))
+        difference = shape_area(first.cut(second)) + shape_area(second.cut(first))
         self.assertAlmostEqual(difference, 0.0, delta=1e-4)
+
+    def assert_text_rotation(self, text: str, font_size: float) -> None:
+        with BuildSketch() as plain:
+            ruler.add_text(text, font_size, self.config, 0)
+        with BuildSketch() as rotated:
+            ruler.add_text(
+                text,
+                font_size,
+                self.config,
+                self.config.text_rotation,
+            )
+        bounds = plain.sketch.bounding_box()
+        center_x = (bounds.min.X + bounds.max.X) / 2
+        center_y = (bounds.min.Y + bounds.max.Y) / 2
+        expected = (
+            Pos(center_x, center_y, 0)
+            * Rot(0, 0, self.config.text_rotation)
+            * Pos(-center_x, -center_y, 0)
+            * plain.sketch
+        )
+        self.assert_same_geometry(rotated.sketch, expected)
+        self.assertGreater(shape_area(plain.sketch.cut(rotated.sketch)), 0.001)
 
     def test_overall_dimensions(self) -> None:
         bounds = self.ruler.bounding_box()
@@ -37,9 +75,9 @@ class RulerTests(unittest.TestCase):
 
     def test_five_mm_end_margins(self) -> None:
         bounds = self.ruler.bounding_box()
-        ticks = ruler.tick_cutters(self.config)
-        first_tick_x = ticks[0].bounding_box().center().X
-        last_tick_x = ticks[-1].bounding_box().center().X
+        placements = ruler.tick_placements(self.config)
+        first_tick_x = placements[0][0]
+        last_tick_x = placements[-1][0]
         self.assertAlmostEqual(first_tick_x, -85.0, delta=1e-5)
         self.assertAlmostEqual(last_tick_x, 85.0, delta=1e-5)
         self.assertAlmostEqual(first_tick_x - bounds.min.X, 5.0, delta=1e-5)
@@ -49,103 +87,129 @@ class RulerTests(unittest.TestCase):
         self.assertTrue(self.ruler.is_valid)
         self.assertIsInstance(self.ruler, Compound)
         self.assertEqual(len(self.ruler.children), 2)
-        self.assertEqual(len(self.ruler.solids()), 2)
         for part in self.ruler.children:
             self.assertIsInstance(part, Part)
-            self.assertEqual(len(part.solids()), 1)
-
-    def test_part_materials_and_layer_order(self) -> None:
-        parts = sorted(
-            self.ruler.children,
-            key=lambda part: part.bounding_box().min.Z,
+            self.assertTrue(part.is_valid)
+        self.assertEqual(len(self.lower.solids()), 1)
+        self.assertGreater(len(self.upper.solids()), 0)
+        self.assertEqual(
+            len(self.ruler.solids()),
+            len(self.lower.solids()) + len(self.upper.solids()),
         )
-        lower, upper = parts
-        self.assertAlmostEqual(lower.bounding_box().min.Z, 0.0, delta=1e-5)
-        self.assertAlmostEqual(lower.bounding_box().max.Z, 1.0, delta=1e-5)
-        self.assertAlmostEqual(upper.bounding_box().min.Z, 1.0, delta=1e-5)
-        self.assertAlmostEqual(upper.bounding_box().max.Z, 2.0, delta=1e-5)
-        for part, color in [(lower, "black"), (upper, "white")]:
-            expected = plastics.petg(color=color)
-            self.assertEqual(part.material.material.name, expected.material.name)
-            self.assertEqual(part.material.color, expected.color)
 
-    def test_millimeter_and_centimeter_scale(self) -> None:
-        ticks = ruler.tick_cutters(self.config)
-        labels = ruler.label_cutters(self.config)
-        self.assertEqual(len(ticks), 171)
-        self.assertEqual(len(labels), 18)
-        self.assertAlmostEqual(ticks[0].bounding_box().min.Z, 1.25, delta=1e-5)
-        self.assertAlmostEqual(labels[0].bounding_box().min.Z, 1.25, delta=1e-5)
-
-    def test_label_order_is_reversed(self) -> None:
-        positions = range(int(self.config.scale_length / 10) + 1)
-        numbers = [ruler.label_number(self.config, position) for position in positions]
-        self.assertEqual(numbers, list(range(17, -1, -1)))
-
-    def test_scale_engraving_is_075_mm_deep(self) -> None:
-        solids = self.ruler.solids()
-        self.assertFalse(any(solid.is_inside((0, -14, 1.35)) for solid in solids))
-        self.assertTrue(any(solid.is_inside((0, -14, 1.15)) for solid in solids))
-
-    def test_name_has_through_openings(self) -> None:
-        body = ruler.base_body(self.config)
-        text_in_body = Compound(body.intersect(ruler.name_cutter(self.config)))
-        openings = text_in_body.cut(self.ruler)
-        self.assertGreater(openings.volume, 0.0)
-        self.assertAlmostEqual(openings.bounding_box().min.Z, 0.0, delta=1e-5)
+    def test_parts_meet_exactly_at_cutout_start(self) -> None:
+        split_z = self.config.cutout_start_z
+        self.assertAlmostEqual(split_z, 1.25, delta=1e-5)
+        self.assertAlmostEqual(self.lower.bounding_box().min.Z, 0.0, delta=1e-5)
+        self.assertAlmostEqual(self.lower.bounding_box().max.Z, split_z, delta=1e-5)
+        self.assertAlmostEqual(self.upper.bounding_box().min.Z, split_z, delta=1e-5)
         self.assertAlmostEqual(
-            openings.bounding_box().max.Z,
+            self.upper.bounding_box().max.Z,
             self.config.thickness,
             delta=1e-5,
         )
 
-    def test_labels_are_rotated_180_degrees(self) -> None:
-        plain_config = replace(self.config, text_rotation=0)
-        plain = ruler.label_cutters(plain_config)[6]
-        rotated = ruler.label_cutters(self.config)[6]
-        bounds = plain.bounding_box()
-        center_x = (bounds.min.X + bounds.max.X) / 2
-        center_y = (bounds.min.Y + bounds.max.Y) / 2
-        expected = (
-            Pos(center_x, center_y, 0)
-            * Rot(0, 0, 180)
-            * Pos(-center_x, -center_y, 0)
-            * plain
+    def test_part_materials(self) -> None:
+        for part, color in [(self.lower, "black"), (self.upper, "white")]:
+            expected = plastics.petg(color=color)
+            self.assertEqual(part.material.material.name, expected.material.name)
+            self.assertEqual(part.material.color, expected.color)
+
+    def test_step_export_preserves_part_colors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            step_path = Path(directory) / "ruler.step"
+            export_step(self.ruler, step_path)
+            imported = import_step(step_path)
+        children = sorted(
+            imported.children,
+            key=lambda child: child.bounding_box().min.Z,
         )
-        self.assert_same_geometry(rotated, expected)
-        self.assertGreater(shape_volume(plain.cut(rotated)), 0.001)
+        self.assertTrue(imported.is_valid)
+        self.assertEqual(len(children), 2)
+        self.assertEqual(
+            [child.color for child in children],
+            [Color("black"), Color("white")],
+        )
+        self.assertEqual(len(imported.solids()), len(self.ruler.solids()))
+
+    def test_lower_part_is_closed_black_background(self) -> None:
+        rounded_area = (
+            self.config.length * self.config.width
+            - (4 - math.pi) * self.config.corner_radius**2
+        )
+        expected_volume = rounded_area * self.config.cutout_start_z
+        self.assertAlmostEqual(self.lower.volume, expected_volume, delta=1e-3)
+
+    def test_scale_cutouts_reveal_black_base(self) -> None:
+        self.assertTrue(self.lower.is_inside((0, -14, 1.0)))
+        self.assertFalse(
+            any(solid.is_inside((0, -14, 1.5)) for solid in self.upper.solids())
+        )
+
+    def test_millimeter_and_centimeter_scale(self) -> None:
+        self.assertEqual(len(ruler.tick_placements(self.config)), 171)
+        self.assertEqual(len(ruler.label_placements(self.config)), 18)
+
+    def test_label_order_is_reversed(self) -> None:
+        labels = [text for _, _, text in ruler.label_placements(self.config)]
+        self.assertEqual(labels, [str(number) for number in range(17, -1, -1)])
+
+    def test_bold_font_increases_label_area(self) -> None:
+        regular_config = replace(
+            self.config,
+            font_path=Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        )
+        with BuildSketch() as bold:
+            ruler.add_text("17", self.config.label_font_size, self.config, 0)
+        with BuildSketch() as regular:
+            ruler.add_text("17", self.config.label_font_size, regular_config, 0)
+        self.assertEqual(self.config.font_path.name, "DejaVuSans-Bold.ttf")
+        self.assertGreater(bold.sketch.area, regular.sketch.area)
+
+    def test_labels_are_rotated_180_degrees(self) -> None:
+        self.assertEqual(self.config.text_rotation, 180.0)
+        self.assert_text_rotation("6", self.config.label_font_size)
 
     def test_name_is_rotated_180_degrees(self) -> None:
-        plain_config = replace(self.config, text_rotation=0)
-        plain = ruler.name_cutter(plain_config)
-        rotated = ruler.name_cutter(self.config)
-        bounds = plain.bounding_box()
-        center_x = (bounds.min.X + bounds.max.X) / 2
-        center_y = (bounds.min.Y + bounds.max.Y) / 2
-        expected = (
-            Pos(center_x, center_y, 0)
-            * Rot(0, 0, 180)
-            * Pos(-center_x, -center_y, 0)
-            * plain
+        self.assertEqual(self.config.text_rotation, 180.0)
+        self.assert_text_rotation(self.config.name_text, self.config.name_font_size)
+
+    def test_name_cutout_reveals_closed_black_base(self) -> None:
+        config = ruler.RulerConfig(name_text="I")
+        custom = ruler.build_ruler(config)
+        lower, upper = sorted(
+            custom.children,
+            key=lambda part: part.bounding_box().min.Z,
         )
-        self.assert_same_geometry(rotated, expected)
-        self.assertGreater(shape_volume(plain.cut(rotated)), 0.001)
+        with BuildSketch() as name:
+            ruler.add_text("I", config.name_font_size, config, config.text_rotation)
+        face = name.sketch.faces()[0]
+        center = face.center()
+        self.assertTrue(face.is_inside((center.X, center.Y)))
+        point_x = center.X
+        point_y = center.Y + config.name_y
+        self.assertTrue(lower.is_inside((point_x, point_y, 1.0)))
+        self.assertFalse(
+            any(solid.is_inside((point_x, point_y, 1.5)) for solid in upper.solids())
+        )
 
     def test_outer_corners_have_one_mm_radius(self) -> None:
-        body = ruler.base_body(self.config)
-        cylinders = [
-            face for face in body.faces() if face.geom_type == GeomType.CYLINDER
-        ]
-        self.assertEqual(len(cylinders), 4)
-        for face in cylinders:
-            self.assertAlmostEqual(face.radius, 1.0, delta=1e-5)
+        for part in [self.lower, self.upper]:
+            radii = [
+                face.radius
+                for face in part.faces()
+                if face.geom_type == GeomType.CYLINDER
+                and abs(face.radius - self.config.corner_radius) < 1e-5
+            ]
+            self.assertGreaterEqual(len(radii), 4)
 
     def test_custom_name_remains_two_part_compound(self) -> None:
         custom = ruler.build_ruler(ruler.RulerConfig(name_text="John Doe"))
         self.assertTrue(custom.is_valid)
         self.assertIsInstance(custom, Compound)
         self.assertEqual(len(custom.children), 2)
-        self.assertEqual(len(custom.solids()), 2)
+        for part in custom.children:
+            self.assertIsInstance(part, Part)
 
     def test_invalid_engraving_depth_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
@@ -158,6 +222,10 @@ class RulerTests(unittest.TestCase):
     def test_invalid_scale_length_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             ruler.RulerConfig(scale_length=160.0).validate()
+
+    def test_small_end_margin_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            ruler.RulerConfig(end_margin=1.0).validate()
 
 
 if __name__ == "__main__":
