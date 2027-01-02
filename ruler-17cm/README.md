@@ -16,10 +16,10 @@ Parametric build123d model with a 170 mm scale and 5 mm of additional material a
 - Font: DejaVu Sans Bold for labels and name
 - Text rotation: name and labels are rotated 180° around their own centers
 - Construction: builder mode with `BuildPart` and `BuildSketch`
-- Assembly: one `Compound` containing exactly two `Part` objects
+- Ruler class: `BuildRuler(Compound)` containing exactly two `Part` objects
+- Lower class: `BuildLowerPart(BasePartObject)`, a closed 1.25 mm black background with `plastics.petg(color="black")`
+- Upper class: `BuildUpperPart(BasePartObject)`, a 0.75 mm white layer with `plastics.petg(color="white")`
 - Part interface: z = 1.25 mm, exactly at the bottom of all cutouts
-- Lower part: closed 1.25 mm black background, `plastics.petg(color="black")`
-- Upper part: 0.75 mm white layer, `plastics.petg(color="white")`
 - Cutouts: ticks, labels, and name pass through the white upper part only
 - Visible lettering: the closed black lower part shows through every upper cutout and forms the line and text color
 
@@ -32,7 +32,7 @@ The scale is located along the lower long edge of the top face. The name is posi
 Modify the final assignment in `ruler.py`:
 
 ```python
-to_export = build_ruler(RulerConfig(name_text="John Doe"))
+to_export = BuildRuler(RulerConfig(name_text="John Doe"))
 ```
 
 Additional parameters for material thickness, engraving depth, tick widths, corner radius, text rotation, and font size are available in `RulerConfig`. The default font is DejaVu Sans Bold at `/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf`; change it with `RulerConfig(font_path=...)`.
@@ -45,7 +45,7 @@ Run the automatic tests from the repository root:
 python -m unittest discover -s ruler-17cm/tests -v
 ```
 
-The 20 tests cover dimensions, end margins, corner radii, scale positions, reversed label order, bold font geometry, text rotation, exact part boundaries, closed black background, visible cutouts, compound structure, part materials, and STEP color preservation. The CI workflow runs the same tests before rendering.
+The 21 tests cover class inheritance, dimensions, end margins, corner radii, scale positions, reversed label order, bold font geometry, text rotation, exact part boundaries, closed black background, visible cutouts, compound structure, part materials, and STEP color preservation. The CI workflow runs the same tests before rendering.
 
 ## Rendering and Exports
 

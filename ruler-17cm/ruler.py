@@ -4,12 +4,12 @@ from pathlib import Path
 from build123d import (
     Align,
     Axis,
+    BasePartObject,
     BuildPart,
     BuildSketch,
     Compound,
     Locations,
     Mode,
-    Part,
     Plane,
     Rectangle,
     Text,
@@ -165,67 +165,80 @@ def validate_name_fit(config: RulerConfig) -> None:
         raise ValueError("Name is too tall for the ruler width.")
 
 
-def build_lower_part(config: RulerConfig) -> Part:
-    with BuildPart() as lower:
-        with BuildSketch(Plane.XY):
-            Rectangle(config.length, config.width)
-        extrude(amount=config.cutout_start_z)
-        if config.corner_radius > 0:
-            fillet(lower.edges().filter_by(Axis.Z), radius=config.corner_radius)
-    return lower.part
+class BuildLowerPart(BasePartObject):
+    def __init__(self, config: RulerConfig, mode: Mode = Mode.ADD):
+        self.config = config
+        with BuildPart() as builder:
+            with BuildSketch(Plane.XY):
+                Rectangle(config.length, config.width)
+            extrude(amount=config.cutout_start_z)
+            if config.corner_radius > 0:
+                fillet(
+                    builder.edges().filter_by(Axis.Z),
+                    radius=config.corner_radius,
+                )
+        super().__init__(part=builder.part, mode=mode)
+        self.material = plastics.petg(color="black")
 
 
-def build_upper_part(config: RulerConfig) -> Part:
-    with BuildPart() as upper:
-        with BuildSketch(Plane.XY.offset(config.cutout_start_z)):
-            Rectangle(config.length, config.width)
-        extrude(amount=config.engraving_depth)
-        if config.corner_radius > 0:
-            fillet(upper.edges().filter_by(Axis.Z), radius=config.corner_radius)
+class BuildUpperPart(BasePartObject):
+    def __init__(self, config: RulerConfig, mode: Mode = Mode.ADD):
+        self.config = config
+        with BuildPart() as builder:
+            with BuildSketch(Plane.XY.offset(config.cutout_start_z)):
+                Rectangle(config.length, config.width)
+            extrude(amount=config.engraving_depth)
+            if config.corner_radius > 0:
+                fillet(
+                    builder.edges().filter_by(Axis.Z),
+                    radius=config.corner_radius,
+                )
 
-        with BuildSketch(Plane.XY.offset(config.thickness)):
-            for x, y, width, height in tick_placements(config):
-                with Locations((x, y)):
-                    Rectangle(width, height)
-            for x, y, text in label_placements(config):
-                with Locations((x, y)):
+            with BuildSketch(Plane.XY.offset(config.thickness)):
+                for x, y, width, height in tick_placements(config):
+                    with Locations((x, y)):
+                        Rectangle(width, height)
+                for x, y, text in label_placements(config):
+                    with Locations((x, y)):
+                        add_text(
+                            text,
+                            config.label_font_size,
+                            config,
+                            config.text_rotation,
+                        )
+                with Locations((0, config.name_y)):
                     add_text(
-                        text,
-                        config.label_font_size,
+                        config.name_text,
+                        config.name_font_size,
                         config,
                         config.text_rotation,
                     )
-            with Locations((0, config.name_y)):
-                add_text(
-                    config.name_text,
-                    config.name_font_size,
-                    config,
-                    config.text_rotation,
-                )
-        extrude(amount=-config.engraving_depth, mode=Mode.SUBTRACT)
-    return upper.part
+            extrude(amount=-config.engraving_depth, mode=Mode.SUBTRACT)
+        super().__init__(part=builder.part, mode=mode)
+        self.material = plastics.petg(color="white")
 
 
-def build_ruler(config: RulerConfig = RulerConfig()) -> Compound:
-    config.validate()
-    validate_name_fit(config)
-    lower_part = build_lower_part(config)
-    upper_part = build_upper_part(config)
+class BuildRuler(Compound):
+    def __init__(self, config: RulerConfig = RulerConfig()):
+        self.config = config
+        config.validate()
+        validate_name_fit(config)
+        lower_part = BuildLowerPart(config)
+        upper_part = BuildUpperPart(config)
 
-    if not lower_part.is_valid or not upper_part.is_valid:
-        raise RuntimeError("Generated ruler parts are geometrically invalid.")
-    if len(lower_part.solids()) != 1 or not upper_part.solids():
-        raise RuntimeError("Ruler requires one lower solid and a nonempty upper part.")
+        if not lower_part.is_valid or not upper_part.is_valid:
+            raise RuntimeError("Generated ruler parts are geometrically invalid.")
+        if len(lower_part.solids()) != 1 or not upper_part.solids():
+            raise RuntimeError(
+                "Ruler requires one lower solid and a nonempty upper part."
+            )
 
-    lower_part.material = plastics.petg(color="black")
-    upper_part.material = plastics.petg(color="white")
-    compound = Compound(children=[lower_part, upper_part])
-    if not compound.is_valid:
-        raise RuntimeError("Generated two-part compound is geometrically invalid.")
-    return compound
+        super().__init__(children=[lower_part, upper_part])
+        if not self.is_valid:
+            raise RuntimeError("Generated two-part compound is geometrically invalid.")
 
 
-to_export = build_ruler()
+to_export = BuildRuler()
 
 
 def main() -> None:

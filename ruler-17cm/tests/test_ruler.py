@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from build123d import (
+    BasePartObject,
     BuildSketch,
     Color,
     Compound,
@@ -97,6 +98,14 @@ class RulerTests(unittest.TestCase):
             len(self.lower.solids()) + len(self.upper.solids()),
         )
 
+    def test_specialized_class_structure(self) -> None:
+        self.assertIsInstance(self.ruler, ruler.BuildRuler)
+        self.assertIsInstance(self.ruler, Compound)
+        self.assertIsInstance(self.lower, ruler.BuildLowerPart)
+        self.assertIsInstance(self.upper, ruler.BuildUpperPart)
+        self.assertIsInstance(self.lower, BasePartObject)
+        self.assertIsInstance(self.upper, BasePartObject)
+
     def test_parts_meet_exactly_at_cutout_start(self) -> None:
         split_z = self.config.cutout_start_z
         self.assertAlmostEqual(split_z, 1.25, delta=1e-5)
@@ -176,7 +185,7 @@ class RulerTests(unittest.TestCase):
 
     def test_name_cutout_reveals_closed_black_base(self) -> None:
         config = ruler.RulerConfig(name_text="I")
-        custom = ruler.build_ruler(config)
+        custom = ruler.BuildRuler(config)
         lower, upper = sorted(
             custom.children,
             key=lambda part: part.bounding_box().min.Z,
@@ -204,8 +213,9 @@ class RulerTests(unittest.TestCase):
             self.assertGreaterEqual(len(radii), 4)
 
     def test_custom_name_remains_two_part_compound(self) -> None:
-        custom = ruler.build_ruler(ruler.RulerConfig(name_text="John Doe"))
+        custom = ruler.BuildRuler(ruler.RulerConfig(name_text="John Doe"))
         self.assertTrue(custom.is_valid)
+        self.assertIsInstance(custom, ruler.BuildRuler)
         self.assertIsInstance(custom, Compound)
         self.assertEqual(len(custom.children), 2)
         for part in custom.children:
