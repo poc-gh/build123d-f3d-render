@@ -24,3 +24,4 @@ Headless automatic rendering of build123d models using f3d -- updates renders on
 
 <img src="example-model-birdhouse/birdhouse.png" alt="birdhouse" width="600"/>
 <img src="example-model/model.png" alt="OCC bottle" width="600"/>
+<img src="ruler-17cm/ruler.png" alt="17-cm-Lineal" width="600"/>
