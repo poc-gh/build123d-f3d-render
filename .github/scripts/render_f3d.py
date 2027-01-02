@@ -101,7 +101,7 @@ def render_with_f3d(file_path):
 
 def main():
     repo_root = Path(".")
-    ignored_dirs = {'.git', '.github', '.venv', 'venv', '__pycache__'}
+    ignored_dirs = {'.git', '.github', '.venv', 'venv', '__pycache__', 'tests'}
 
     for root, dirs, files in os.walk(repo_root):
         dirs[:] = [d for d in dirs if d not in ignored_dirs]

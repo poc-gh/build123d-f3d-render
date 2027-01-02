@@ -21,7 +21,7 @@ jobs:
       - name: Install System Deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libglx-mesa0
+          sudo apt-get install -y libegl1 libgl1 libglx-mesa0 fonts-dejavu-core
 
       # 2. Install F3D Manually (Direct Binary)
       - name: Install F3D v3.3.0 (Raytracing)
@@ -50,6 +50,9 @@ jobs:
           uv venv --python 3.12
           # Install build123d (and any other libs your models need)
           uv pip install build123d
+
+      - name: Run Automatic Tests
+        run: uv run python -m unittest discover -s ruler-17cm/tests -v
 
       # 5. Generate Renders
       #    'uv run' ensures we use the python environment we just created.
