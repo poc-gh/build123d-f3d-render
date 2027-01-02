@@ -1,37 +1,50 @@
-# 17-cm-Lineal
+# 17 cm Ruler
 
-![17-cm-Lineal mit Millimeterskala und durchgeschnittenem Namen](ruler.png)
+![17 cm ruler with a millimeter scale and cut-through name](ruler.png)
 
-Parametrisches build123d-Modell mit einer tatsächlich 170 mm langen Skala. Alle Maße sind in Millimetern angegeben.
+Parametric build123d model with a 170 mm scale and 5 mm of additional material before `0` and after `17`. All dimensions are in millimeters.
 
-## Geometrie
+## Geometry
 
-- Außenmaße: 170 × 30 × 4 mm
-- Skala: 0 bis 170 mm im 1-mm-Raster
-- Strichlängen: 3 mm, an halben Zentimetern 5 mm, an ganzen Zentimetern 8 mm
-- Beschriftung: 0 bis 17 in ganzen Zentimeterschritten
-- Gravurtiefe der Striche und Zahlen: 2 mm
-- Name: standardmäßig `Name`, vollständig durch die 4-mm-Platte geschnitten
-- Stencil-Stege: 0,8 mm breit; sie halten Innenflächen beispielsweise von `a` und `e` mit dem Grundkörper verbunden
+- Overall dimensions: 180 × 30 × 2 mm
+- Scale: 0 to 170 mm in 1 mm increments
+- End margins: 5 mm before `0` and 5 mm after `17`
+- Outer corners: 1 mm radius on the four vertical corners
+- Tick lengths: 3 mm, 5 mm at half centimeters, and 8 mm at whole centimeters
+- Labels: 0 to 17 in whole-centimeter increments
+- Engraving depth for ticks and labels: 0.75 mm
+- Text rotation: name and labels are rotated 180° around their own centers
+- Name: `Name` by default, cut through the full 2 mm thickness
+- Stencil bridges: 0.8 mm wide to keep enclosed letter islands connected to the body
 
-Die Skala liegt an der unteren langen Kante der Oberseite. Der Name steht darüber auf der großen Fläche. Die Endbeschriftungen `0` und `17` werden nach innen verschoben, damit sie nicht über den Rohling hinausragen; ihre zugehörigen Striche bleiben exakt an den Enden.
+The scale is located along the lower long edge of the top face. The name is positioned above it on the large face.
 
-## Name ändern
+## Change the Name
 
-Die letzte Zuweisung in `ruler.py` anpassen:
+Modify the final assignment in `ruler.py`:
 
 ```python
-to_export = build_ruler(RulerConfig(name_text="Max Mustermann"))
+to_export = build_ruler(RulerConfig(name_text="John Doe"))
 ```
 
-Weitere Parameter wie Materialdicke, Gravurtiefe, Strichbreiten und Schriftgröße stehen in `RulerConfig`. Die Standardschrift ist DejaVu Sans unter `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`; der Pfad kann über `RulerConfig(font_path=...)` geändert werden.
+Additional parameters for material thickness, engraving depth, tick widths, corner radius, text rotation, and font size are available in `RulerConfig`. The default font is DejaVu Sans at `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`; change it with `RulerConfig(font_path=...)`.
 
-## Rendering und Exporte
+## Tests
 
-Der GitHub-Workflow führt `ruler.py` aus, exportiert `to_export` vorübergehend als STEP und erzeugt automatisch `ruler.png`.
-
-Für lokale STEP- und STL-Dateien im selben Ordner:
+Run the automatic tests from the repository root:
 
 ```bash
-python ruler.py
+python -m unittest discover -s ruler-17cm/tests -v
+```
+
+The tests cover dimensions, end margins, corner radii, scale positions, engraving depth, text rotation, through-openings, and connected stencil geometry. The CI workflow runs the same tests before rendering.
+
+## Rendering and Exports
+
+The GitHub workflow executes `ruler.py`, temporarily exports `to_export` as STEP, and automatically generates `ruler.png`.
+
+To create local STEP and STL files in the same directory:
+
+```bash
+python ruler-17cm/ruler.py
 ```

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from build123d import (
     Align,
+    Axis,
     Box,
     Pos,
     Rot,
@@ -12,6 +13,7 @@ from build123d import (
     export_step,
     export_stl,
     extrude,
+    fillet,
 )
 
 DEFAULT_FONT_PATH = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
@@ -20,10 +22,12 @@ CUT_OVERSHOOT = 0.5
 
 @dataclass(frozen=True)
 class RulerConfig:
-    length: float = 170.0
+    scale_length: float = 170.0
+    end_margin: float = 5.0
     width: float = 30.0
-    thickness: float = 4.0
-    engraving_depth: float = 2.0
+    thickness: float = 2.0
+    engraving_depth: float = 0.75
+    corner_radius: float = 1.0
     name_text: str = "Name"
     font_path: Path = DEFAULT_FONT_PATH
     tick_width: float = 0.35
@@ -33,33 +37,54 @@ class RulerConfig:
     label_font_size: float = 4.0
     name_font_size: float = 9.0
     name_y: float = 5.0
+    text_rotation: float = 180.0
     stencil_bridge_width: float = 0.8
     stencil_bridge_embed: float = 0.8
 
+    @property
+    def length(self) -> float:
+        return self.scale_length + 2 * self.end_margin
+
     def validate(self) -> None:
-        if self.length != 170.0:
-            raise ValueError("Die Laenge muss fuer dieses Lineal genau 170 mm betragen.")
+        if self.scale_length != 170.0:
+            raise ValueError("Scale length must be exactly 170 mm.")
+        if self.end_margin < 0:
+            raise ValueError("End margin cannot be negative.")
         if self.width <= 0 or self.thickness <= 0:
-            raise ValueError("Breite und Dicke muessen positiv sein.")
+            raise ValueError("Width and thickness must be positive.")
         if not 0 < self.engraving_depth < self.thickness:
-            raise ValueError("Die Gravurtiefe muss zwischen 0 und der Materialdicke liegen.")
+            raise ValueError("Engraving depth must be between zero and the thickness.")
+        if not 0 <= self.corner_radius < self.width / 2:
+            raise ValueError("Corner radius must be nonnegative and less than half the width.")
         if not self.name_text.strip():
-            raise ValueError("Der Name darf nicht leer sein.")
+            raise ValueError("Name cannot be empty.")
         if not self.font_path.is_file():
-            raise ValueError(f"Schriftdatei nicht gefunden: {self.font_path}")
+            raise ValueError(f"Font file not found: {self.font_path}")
         if self.tick_width <= 0:
-            raise ValueError("Die Strichbreite muss positiv sein.")
+            raise ValueError("Tick width must be positive.")
         if not (
             0
             < self.millimeter_tick_length
             < self.half_centimeter_tick_length
             < self.centimeter_tick_length
         ):
-            raise ValueError("Die Strichlaengen muessen aufsteigend und positiv sein.")
+            raise ValueError("Tick lengths must be positive and increasing.")
         if self.centimeter_tick_length + self.label_font_size * 1.5 >= self.width / 2:
-            raise ValueError("Die Skala ist fuer die gewaehlte Linealbreite zu gross.")
+            raise ValueError("Scale is too large for the selected ruler width.")
         if self.stencil_bridge_width <= 0 or self.stencil_bridge_embed <= 0:
-            raise ValueError("Stencil-Stegbreite und Einbettung muessen positiv sein.")
+            raise ValueError("Stencil bridge width and embed must be positive.")
+
+
+def base_body(config: RulerConfig) -> Shape:
+    body = Box(
+        config.length,
+        config.width,
+        config.thickness,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    )
+    if config.corner_radius > 0:
+        body = fillet(body.edges().filter_by(Axis.Z), config.corner_radius)
+    return body
 
 
 def text_cutter(
@@ -78,14 +103,28 @@ def text_cutter(
     return Pos(0, 0, z) * extrude(sketch, amount=height)
 
 
+def rotate_around_z_center(shape: Shape, angle: float) -> Shape:
+    if angle % 360 == 0:
+        return shape
+    bounds = shape.bounding_box()
+    center_x = (bounds.min.X + bounds.max.X) / 2
+    center_y = (bounds.min.Y + bounds.max.Y) / 2
+    return (
+        Pos(center_x, center_y, 0)
+        * Rot(0, 0, angle)
+        * Pos(-center_x, -center_y, 0)
+        * shape
+    )
+
+
 def tick_cutters(config: RulerConfig) -> list[Shape]:
     cutters = []
-    scale_start_x = -config.length / 2
+    scale_start_x = -config.scale_length / 2
     scale_edge_y = -config.width / 2
     cutter_z = config.thickness - config.engraving_depth
     cutter_height = config.engraving_depth + CUT_OVERSHOOT
 
-    for millimeter in range(int(config.length) + 1):
+    for millimeter in range(int(config.scale_length) + 1):
         if millimeter % 10 == 0:
             tick_length = config.centimeter_tick_length
         elif millimeter % 5 == 0:
@@ -108,7 +147,7 @@ def tick_cutters(config: RulerConfig) -> list[Shape]:
 
 def label_cutters(config: RulerConfig) -> list[Shape]:
     cutters = []
-    scale_start_x = -config.length / 2
+    scale_start_x = -config.scale_length / 2
     label_y = (
         -config.width / 2
         + config.centimeter_tick_length
@@ -116,7 +155,10 @@ def label_cutters(config: RulerConfig) -> list[Shape]:
     )
     cutter_z = config.thickness - config.engraving_depth
     cutter_height = config.engraving_depth + CUT_OVERSHOOT
-    last_centimeter = int(config.length / 10)
+    last_centimeter = int(config.scale_length / 10)
+    body_start_x = -config.length / 2
+    body_end_x = config.length / 2
+    edge_margin = 0.8
 
     for centimeter in range(last_centimeter + 1):
         x = scale_start_x + centimeter * 10
@@ -128,16 +170,13 @@ def label_cutters(config: RulerConfig) -> list[Shape]:
             config,
         )
         label = Pos(x, label_y, 0) * label
+        label = rotate_around_z_center(label, config.text_rotation)
         bounds = label.bounding_box()
-        edge_margin = 0.8
 
-        if centimeter == 0 and bounds.min.X < scale_start_x + edge_margin:
-            label = Pos(scale_start_x + edge_margin - bounds.min.X, 0, 0) * label
-        elif (
-            centimeter == last_centimeter
-            and bounds.max.X > -scale_start_x - edge_margin
-        ):
-            label = Pos(-scale_start_x - edge_margin - bounds.max.X, 0, 0) * label
+        if bounds.min.X < body_start_x + edge_margin:
+            label = Pos(body_start_x + edge_margin - bounds.min.X, 0, 0) * label
+        elif bounds.max.X > body_end_x - edge_margin:
+            label = Pos(body_end_x - edge_margin - bounds.max.X, 0, 0) * label
 
         cutters.append(label)
 
@@ -153,6 +192,7 @@ def name_cutter(config: RulerConfig) -> Shape:
         config,
     )
     cutter = Pos(0, config.name_y, 0) * cutter
+    cutter = rotate_around_z_center(cutter, config.text_rotation)
     bounds = cutter.bounding_box()
     margin = 2.0
 
@@ -160,14 +200,14 @@ def name_cutter(config: RulerConfig) -> Shape:
         bounds.min.X < -config.length / 2 + margin
         or bounds.max.X > config.length / 2 - margin
     ):
-        raise ValueError("Der Name ist fuer die Lineallaenge zu breit.")
+        raise ValueError("Name is too wide for the ruler.")
     if (
         bounds.min.Y
         <= -config.width / 2 + config.centimeter_tick_length + config.label_font_size
     ):
-        raise ValueError("Der Name ueberschneidet sich mit der Skala.")
+        raise ValueError("Name overlaps the scale.")
     if bounds.max.Y >= config.width / 2 - margin:
-        raise ValueError("Der Name ist fuer die Linealbreite zu hoch.")
+        raise ValueError("Name is too tall for the ruler width.")
 
     return cutter
 
@@ -204,12 +244,7 @@ def connect_text_islands(ruler: Shape, config: RulerConfig) -> Shape:
 
 def build_ruler(config: RulerConfig = RulerConfig()) -> Shape:
     config.validate()
-    body = Box(
-        config.length,
-        config.width,
-        config.thickness,
-        align=(Align.CENTER, Align.CENTER, Align.MIN),
-    )
+    body = base_body(config)
     cutters = [
         *tick_cutters(config),
         *label_cutters(config),
@@ -219,11 +254,9 @@ def build_ruler(config: RulerConfig = RulerConfig()) -> Shape:
     ruler = connect_text_islands(ruler, config)
 
     if not ruler.is_valid:
-        raise RuntimeError("Das erzeugte Lineal ist geometrisch ungueltig.")
+        raise RuntimeError("Generated ruler is geometrically invalid.")
     if len(ruler.solids()) != 1:
-        raise RuntimeError(
-            "Das Lineal muss aus genau einem zusammenhaengenden Koerper bestehen."
-        )
+        raise RuntimeError("Ruler must contain exactly one connected solid.")
 
     bounds = ruler.bounding_box()
     expected_size = (config.length, config.width, config.thickness)
@@ -232,7 +265,7 @@ def build_ruler(config: RulerConfig = RulerConfig()) -> Shape:
         abs(actual - expected) > 1e-6
         for actual, expected in zip(actual_size, expected_size)
     ):
-        raise RuntimeError("Die Aussenabmessungen wurden durch die Text-Stege veraendert.")
+        raise RuntimeError("Text bridges changed the outer dimensions.")
 
     return ruler
 
