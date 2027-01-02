@@ -6,6 +6,10 @@ from build123d import (
     Align,
     Axis,
     Box,
+    Compound,
+    Keep,
+    Part,
+    Plane,
     Pos,
     Rot,
     Shape,
@@ -15,6 +19,7 @@ from build123d import (
     extrude,
     fillet,
 )
+from bd_materials import plastics
 
 DEFAULT_FONT_PATH = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 CUT_OVERSHOOT = 0.5
@@ -145,6 +150,10 @@ def tick_cutters(config: RulerConfig) -> list[Shape]:
     return cutters
 
 
+def label_number(config: RulerConfig, scale_position: int) -> int:
+    return int(config.scale_length / 10) - scale_position
+
+
 def label_cutters(config: RulerConfig) -> list[Shape]:
     cutters = []
     scale_start_x = -config.scale_length / 2
@@ -163,7 +172,7 @@ def label_cutters(config: RulerConfig) -> list[Shape]:
     for centimeter in range(last_centimeter + 1):
         x = scale_start_x + centimeter * 10
         label = text_cutter(
-            str(centimeter),
+            str(label_number(config, centimeter)),
             config.label_font_size,
             cutter_height,
             cutter_z,
@@ -242,7 +251,7 @@ def connect_text_islands(ruler: Shape, config: RulerConfig) -> Shape:
     return ruler.fuse(*bridges).clean()
 
 
-def build_ruler(config: RulerConfig = RulerConfig()) -> Shape:
+def build_ruler_solid(config: RulerConfig = RulerConfig()) -> Shape:
     config.validate()
     body = base_body(config)
     cutters = [
@@ -268,6 +277,28 @@ def build_ruler(config: RulerConfig = RulerConfig()) -> Shape:
         raise RuntimeError("Text bridges changed the outer dimensions.")
 
     return ruler
+
+
+def build_ruler(config: RulerConfig = RulerConfig()) -> Compound:
+    solid = build_ruler_solid(config).solids()[0]
+    split_z = config.thickness / 2
+    pieces = solid.split(Plane.XY.offset(split_z), keep=Keep.ALL)
+    if len(pieces) != 2 or any(len(piece.solids()) != 1 for piece in pieces):
+        raise RuntimeError("Ruler split must produce exactly two connected parts.")
+
+    pieces = sorted(pieces, key=lambda piece: piece.bounding_box().min.Z)
+    lower_part = Part(
+        pieces[0].wrapped,
+        material=plastics.petg(color="black"),
+    )
+    upper_part = Part(
+        pieces[1].wrapped,
+        material=plastics.petg(color="white"),
+    )
+    compound = Compound(children=[lower_part, upper_part])
+    if not compound.is_valid:
+        raise RuntimeError("Generated two-part compound is geometrically invalid.")
+    return compound
 
 
 to_export = build_ruler()

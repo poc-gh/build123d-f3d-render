@@ -4,7 +4,8 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from build123d import Compound, GeomType, Pos, Rot
+from build123d import Compound, GeomType, Part, Pos, Rot
+from bd_materials import plastics
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "ruler.py"
 SPEC = importlib.util.spec_from_file_location("ruler_17cm_model", MODULE_PATH)
@@ -44,9 +45,29 @@ class RulerTests(unittest.TestCase):
         self.assertAlmostEqual(first_tick_x - bounds.min.X, 5.0, delta=1e-5)
         self.assertAlmostEqual(bounds.max.X - last_tick_x, 5.0, delta=1e-5)
 
-    def test_valid_single_solid(self) -> None:
+    def test_valid_compound_with_two_parts(self) -> None:
         self.assertTrue(self.ruler.is_valid)
-        self.assertEqual(len(self.ruler.solids()), 1)
+        self.assertIsInstance(self.ruler, Compound)
+        self.assertEqual(len(self.ruler.children), 2)
+        self.assertEqual(len(self.ruler.solids()), 2)
+        for part in self.ruler.children:
+            self.assertIsInstance(part, Part)
+            self.assertEqual(len(part.solids()), 1)
+
+    def test_part_materials_and_layer_order(self) -> None:
+        parts = sorted(
+            self.ruler.children,
+            key=lambda part: part.bounding_box().min.Z,
+        )
+        lower, upper = parts
+        self.assertAlmostEqual(lower.bounding_box().min.Z, 0.0, delta=1e-5)
+        self.assertAlmostEqual(lower.bounding_box().max.Z, 1.0, delta=1e-5)
+        self.assertAlmostEqual(upper.bounding_box().min.Z, 1.0, delta=1e-5)
+        self.assertAlmostEqual(upper.bounding_box().max.Z, 2.0, delta=1e-5)
+        for part, color in [(lower, "black"), (upper, "white")]:
+            expected = plastics.petg(color=color)
+            self.assertEqual(part.material.material.name, expected.material.name)
+            self.assertEqual(part.material.color, expected.color)
 
     def test_millimeter_and_centimeter_scale(self) -> None:
         ticks = ruler.tick_cutters(self.config)
@@ -56,10 +77,15 @@ class RulerTests(unittest.TestCase):
         self.assertAlmostEqual(ticks[0].bounding_box().min.Z, 1.25, delta=1e-5)
         self.assertAlmostEqual(labels[0].bounding_box().min.Z, 1.25, delta=1e-5)
 
+    def test_label_order_is_reversed(self) -> None:
+        positions = range(int(self.config.scale_length / 10) + 1)
+        numbers = [ruler.label_number(self.config, position) for position in positions]
+        self.assertEqual(numbers, list(range(17, -1, -1)))
+
     def test_scale_engraving_is_075_mm_deep(self) -> None:
-        solid = self.ruler.solids()[0]
-        self.assertFalse(solid.is_inside((0, -14, 1.35)))
-        self.assertTrue(solid.is_inside((0, -14, 1.15)))
+        solids = self.ruler.solids()
+        self.assertFalse(any(solid.is_inside((0, -14, 1.35)) for solid in solids))
+        self.assertTrue(any(solid.is_inside((0, -14, 1.15)) for solid in solids))
 
     def test_name_has_through_openings(self) -> None:
         body = ruler.base_body(self.config)
@@ -114,10 +140,12 @@ class RulerTests(unittest.TestCase):
         for face in cylinders:
             self.assertAlmostEqual(face.radius, 1.0, delta=1e-5)
 
-    def test_custom_name_remains_single_solid(self) -> None:
+    def test_custom_name_remains_two_part_compound(self) -> None:
         custom = ruler.build_ruler(ruler.RulerConfig(name_text="John Doe"))
         self.assertTrue(custom.is_valid)
-        self.assertEqual(len(custom.solids()), 1)
+        self.assertIsInstance(custom, Compound)
+        self.assertEqual(len(custom.children), 2)
+        self.assertEqual(len(custom.solids()), 2)
 
     def test_invalid_engraving_depth_is_rejected(self) -> None:
         with self.assertRaises(ValueError):

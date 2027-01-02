@@ -2,19 +2,22 @@
 
 ![17 cm ruler with a millimeter scale and cut-through name](ruler.png)
 
-Parametric build123d model with a 170 mm scale and 5 mm of additional material before `0` and after `17`. All dimensions are in millimeters.
+Parametric build123d model with a 170 mm scale and 5 mm of additional material at both scale ends. All dimensions are in millimeters.
 
 ## Geometry
 
 - Overall dimensions: 180 × 30 × 2 mm
-- Scale: 0 to 170 mm in 1 mm increments
-- End margins: 5 mm before `0` and 5 mm after `17`
+- Scale length: 170 mm in 1 mm increments
+- End margins: 5 mm at both scale ends
 - Outer corners: 1 mm radius on the four vertical corners
 - Tick lengths: 3 mm, 5 mm at half centimeters, and 8 mm at whole centimeters
-- Labels: 0 to 17 in whole-centimeter increments
+- Labels: 17 down to 0 from left to right in whole-centimeter increments
 - Engraving depth for ticks and labels: 0.75 mm
 - Text rotation: name and labels are rotated 180° around their own centers
-- Name: `Name` by default, cut through the full 2 mm thickness
+- Construction: one `Compound` containing two connected `Part` objects, split at z = 1 mm
+- Lower part: 1 mm thick, `plastics.petg(color="black")`
+- Upper part: 1 mm thick, `plastics.petg(color="white")`
+- Name: `Name` by default, cut through both parts
 - Stencil bridges: 0.8 mm wide to keep enclosed letter islands connected to the body
 
 The scale is located along the lower long edge of the top face. The name is positioned above it on the large face.
@@ -37,7 +40,7 @@ Run the automatic tests from the repository root:
 python -m unittest discover -s ruler-17cm/tests -v
 ```
 
-The tests cover dimensions, end margins, corner radii, scale positions, engraving depth, text rotation, through-openings, and connected stencil geometry. The CI workflow runs the same tests before rendering.
+The tests cover dimensions, end margins, corner radii, scale positions, reversed label order, engraving depth, text rotation, through-openings, compound structure, part materials, and connected stencil geometry. The CI workflow runs the same tests before rendering.
 
 ## Rendering and Exports
 
